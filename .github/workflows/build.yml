@@ -1,0 +1,87 @@
+name: Build Encore Lite iOS 15.4.1 (13PM / XinaA15)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show environment and free disk space
+        run: |
+          uname -m
+          sw_vers
+          df -h
+          ls -d /Applications/Xcode*.app || true
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          sudo rm -rf /opt/homebrew/share/android-sdk /usr/local/share/android-sdk /opt/homebrew/Caskroom/android-sdk /Users/runner/Library/Android 2>/dev/null || true
+          df -h
+
+      - name: Install dependencies
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          brew install ldid opus
+          python3 -m pip install --break-system-packages numpy || python3 -m pip install numpy
+          python3 -c "import numpy; print('numpy', numpy.__version__)"
+          which ldid && ldid -V || true
+
+      - name: Fetch upstream iOS 15 branch and apply 15.4.1 patch
+        run: |
+          git clone https://github.com/DokuroMitsukai/Encore-Lite.git work
+          cd work
+          git checkout 53b976612e1fab339e0ac6cd953fd0e8329c1ac0
+          git apply --check "$GITHUB_WORKSPACE/ios15.patch"
+          git apply "$GITHUB_WORKSPACE/ios15.patch"
+          ls -la scripts/ios15_config.py scripts/build_ios15_1541_all.sh
+
+      - name: Build libraries and debs
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          cd work
+          set -o pipefail
+          bash scripts/build_ios15_1541_all.sh 2>&1 | tee "$GITHUB_WORKSPACE/build-output.log"
+
+      - name: Collect debs and logs
+        if: always()
+        run: |
+          mkdir -p dist
+          cd work
+          if [ -d build/ios15-15.4.1-debs ]; then
+            cp -R build/ios15-15.4.1-debs "$GITHUB_WORKSPACE/dist/tree" || true
+          fi
+          cd "$GITHUB_WORKSPACE"
+          if [ -d dist/tree ]; then
+            for f in dist/tree/xina15/*.deb; do [ -f "$f" ] && cp "$f" "dist/xina15-$(basename "$f")"; done
+            for f in dist/tree/dopamine-rootless/*.deb; do [ -f "$f" ] && cp "$f" "dist/dopamine-$(basename "$f")"; done
+            for f in dist/tree/roothide/*.deb; do [ -f "$f" ] && cp "$f" "dist/roothide-$(basename "$f")"; done
+          fi
+          ls -la dist || true
+
+      - name: Upload debs and build log artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encore-ios15-15.4.1-build-output
+          path: |
+            dist/*.deb
+            build-output.log
+          retention-days: 14
+
+      - name: Publish debs to prerelease
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          tag_name: encore-ios15.4.1-${{ github.run_number }}
+          name: Encore Lite iOS 15.4.1 (${{ github.run_number }})
+          files: dist/*.deb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

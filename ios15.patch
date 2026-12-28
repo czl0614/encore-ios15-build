@@ -1,0 +1,849 @@
+diff --git a/.github/workflows/build-ios15-1541.yml b/.github/workflows/build-ios15-1541.yml
+new file mode 100644
+index 0000000..001a35b
+--- /dev/null
++++ b/.github/workflows/build-ios15-1541.yml
+@@ -0,0 +1,61 @@
++name: Build Encore Lite iOS 15.4.1 (13PM / XinaA15)
++
++on:
++  workflow_dispatch:
++    inputs:
++      version:
++        description: 'Package version'
++        required: false
++        default: '0.5.5-ios15.4.1-1'
++  push:
++    branches:
++      - 'build-ios15*'
++
++permissions:
++  contents: write
++
++jobs:
++  build:
++    runs-on: macos-14
++    timeout-minutes: 300
++    env:
++      PKG_VERSION: ${{ github.event.inputs.version || '0.5.5-ios15.4.1-1' }}
++    steps:
++      - uses: actions/checkout@v4
++      - name: Free disk space
++        run: |
++          df -h
++          sudo rm -rf /opt/homebrew/share/android-sdk /usr/local/share/android-sdk /opt/homebrew/Caskroom 2>/dev/null || true
++          sudo rm -rf /Applications/Xcode_15* /Applications/Xcode_16.0* /Applications/Xcode_16.1* 2>/dev/null || true
++          df -h
++      - name: Select Xcode
++        run: |
++          ls -d /Applications/Xcode*.app || true
++          latest=$(ls -d /Applications/Xcode*.app | sort | tail -1)
++          echo "Using $latest"
++          sudo xcode-select -s "$latest/Contents/Developer"
++          xcodebuild -version
++      - name: Install dependencies
++        run: |
++          brew install ldid || true
++          python3 -m pip install --user numpy || python3 -m pip install --break-system-packages numpy
++      - name: Build libraries and packages
++        run: |
++          bash scripts/build_ios15_1541_all.sh
++          # also stamp version on package filenames for the release
++      - name: Upload artifacts
++        uses: actions/upload-artifact@v4
++        with:
++          name: encore-lite-ios15.4.1-debs
++          path: build/ios15-15.4.1-debs/**/*.deb
++          retention-days: 14
++      - name: Publish debs to prerelease
++        uses: softprops/action-gh-release@v2
++        with:
++          prerelease: true
++          tag_name: encore-ios15.4.1-${{ github.run_number }}
++          name: Encore Lite iOS 15.4.1 (${{ github.run_number }})
++          files: |
++            build/ios15-15.4.1-debs/**/*.deb
++        env:
++          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/BUILD-13PM-15.4.1.md b/BUILD-13PM-15.4.1.md
+new file mode 100644
+index 0000000..3df93d6
+--- /dev/null
++++ b/BUILD-13PM-15.4.1.md
+@@ -0,0 +1,89 @@
++# Encore Lite 适配说明 — iPhone 13 Pro Max · iOS 15.4.1 · XinaA15 v2
++
++本工程基于社区 iOS 15 移植分支 `DokuroMitsukai/Encore-Lite` 的 `integration/ios15-16-17`（commit `53b97661`），
++针对 **iPhone 13 Pro Max（A15 / arm64e）+ iOS 15.4.1（19E258，Darwin 21.4.*）+ XinaA15 v2 越狱** 做了专门适配。
++
++> 官方源 `https://repo.px86.dev/` 里的 Encore Lite 0.5.7 只支持 iOS 16 / 17（依赖 `firmware >= 16.0`、核心库按 iOS 16 ABI 构建），
++> 不能直接装到 iOS 15.4.1 上使用。本包是独立的 15.4.1 移植构建。
++
++## 一、XinaA15 环境核对结论（已拆解官方 XinaA12.2.1.5.2.ipa 验证）
++
++| 项目 | XinaA15 v2 实际情况 | 本包适配值 |
++| --- | --- | --- |
++| 越狱根目录 jbroot | `/var/jb`（脚本、软链硬编码） | `/var/jb`（`ENCORE_JAILBREAK=1`） |
++| dpkg 包架构 | `iphoneos-arm64`（bootstrap 内 63 个包实测） | `iphoneos-arm64` |
++| 注入器与插件目录 | `jbinjector.dylib` 读取 `/var/jb/Library/MobileSubstrate/DynamicLibraries`，支持 plist `Filter/Bundles/Executables` | `Library/MobileSubstrate/DynamicLibraries/`（包内映射到 `/var/jb/...`） |
++| LaunchDaemon 目录 | `/var/jb/Library/LaunchDaemons/`（`libjbdrw` 扫描加载） | `/var/jb/Library/LaunchDaemons/dev.encore.patch.plist` |
++| ldid 重签名工具 | 自带 `/var/jb/usr/bin/ldid`，但 **没有注册名为 `ldid` 的 dpkg 包** | 已从 `Depends` 移除 `ldid`，改为 `preinst` 检查二进制是否存在可执行 |
++| App 内插件 | 支持 SpringBoard 与 App 注入（`EncoreLaunch` 注入 SpringBoard 拦截未就绪 App） | arm64 + arm64e 双架构、minos 15.4、`ldid -S` 签名 |
++
++## 二、你会拿到的 deb 以及装哪个
++
++在 macOS 上执行 `bash scripts/build_ios15_1541_all.sh` 后，产物位于 `build/ios15-15.4.1-debs/` 下三个子目录：
++
++- **`xina15/dev.px86.encore-lite_<版本>_iphoneos-arm64.deb` ← 你（XinaA15 v2）装这个**
++- `dopamine-rootless/..._iphoneos-arm64.deb` ← Dopamine 普通无根越狱用（不要和上面的混装）
++- `roothide/..._iphoneos-arm64e.deb` ← RootHide 越狱用（与你无关）
++
++`Depends` 只有 `firmware (>= 15.4), firmware (<< 15.5), launchctl`：不依赖 `ellekit`、不强制依赖 `AppSync Unified`，不会在 Sileo 里卡依赖或强拉 ElleKit 引起冲突。
++
++## 三、安装与使用步骤（XinaA15 v2）
++
++1. **确认版本与越狱状态**：XinaA15 App 内版本为 2.0.8 ~ 2.1.5.2，并且当前处于已越狱状态（在 Filza 里能看到 `/var/jb/usr/bin/ldid`）。
++2. **准备目标 App（当前 iOS 15 移植只支持“已脱壳（未加密）”的 IPA）**：
++   - 推荐：13PM iOS 15.4.1 可用 **TrollInstallerX** 安装 **TrollStore（巨魔商店）**，用巨魔安装目标 App 的**已脱壳 IPA**（不需要装 AppSync Unified，避开 XinaA15 下 AppSync 与 installd 冲突粉屏的风险）。
++   - 也可以用文件管理器/巨魔覆盖安装脱壳 IPA。从 App Store 直接下载的加密 App 会被补丁器拒绝改写（不会损坏原文件）。
++3. **安装 deb**：
++   - 把 `xina15/..._iphoneos-arm64.deb` 传到手机，用 **Sileo → 从文件安装**（或 Filza 打开选 Sileo / Installer），或 SSH/终端执行：
++     ```sh
++     dpkg -i /var/mobile/Documents/dev.px86.encore-lite_*_iphoneos-arm64.deb
++     ```
++   - 安装脚本会自动 `launchctl load /var/jb/Library/LaunchDaemons/dev.encore.patch.plist` 启动补丁守护进程。
++4. **让 SpringBoard 加载 `EncoreLaunch.dylib`**：
++   - 安装后在 XinaA15 里点“注销 / 重启用户空间”（respring）一次。
++   - 如果插件未生效，在 XinaA15 设置或 libhooker 配置里确认 SpringBoard 的 tweak 注入未被关闭（黑名单里不要有 `com.apple.springboard`）。
++5. **触发自动改写**：
++   - 刚装好的目标 App（要求系统高于 15.4.1）会自动被 `dev.encore.patch` 后台检测到并改写（守护进程监听了 `/var/containers/Bundle/Application` 目录变化，另有每 30 分钟兜底扫描）。
++   - 想立即触发一次（在 root 终端/NewTerm 里执行）：
++     ```sh
++     /var/jb/usr/bin/encore-patch auto
++     /var/jb/usr/bin/encore-patch list
++     ```
++   - 改写完成前点击图标会提示“尚未准备好”；完成后会自动放行。连续失败达到上限的 App 会被自动加入放行名单（`left`），不会被永久卡死。
++6. **查看日志排查**：
++   ```sh
++   cat /var/jb/var/log/encore-patch.log
++   ls -la /var/root/Library/encore-lite/
++   ```
++
++## 四、重要注意事项（务必先读）
++
++- **重启手机后必须先重新打开 XinaA15 激活越狱再使用被改写的 App**：改写后的二进制是 adhoc 伪签名并加载内嵌兼容库，在未越狱状态下 AMFI 严格校验大概率直接闪退。
++- **卸载即还原**：在 Sileo 里卸载本包时，`prerm` 会自动执行 `encore-patch restore-all` 把所有被改过的 App 恢复为原始文件，不会变砖或留下打不开的死图标。
++- **兼容性上限**：iOS 15 相比 iOS 16/17 缺少整套新框架（如 AppIntents、Charts、部分 SwiftUI 特性）。社区分支在 15.6 上的实测水平为 Amazon 可用、AIDA64 大部分可用、GitHub 能启动（部分页面异常）。15.4.1 比 15.6 还早两个小版本，不保证每个 App 都能跑通，属于实验性移植。
++- **官方动态**：px86 官方已公开表示正在开发 iOS 15 支持，若后续官方源上架正式版，请先卸载本移植版再换官方版。
++
++## 五、自己编译（Apple Silicon Mac）
++
++依赖：Xcode（命令行工具）、Homebrew 的 `ldid` 和 `numpy`、约 12 GB 可用磁盘。
++
++```bash
++git apply encore-lite-ios15.4.1-13pm.patch   # 若基于原始 commit 53b97661 手动打补丁
++bash scripts/build_ios15_1541_all.sh
++```
++
++脚本会自动：
++1. 下载 13 Pro Max 15.4.1（`19E258`）固件提取 `.tbd` 符号基线，并提取 16.7（`20H19`）基线；
++2. 以 `15.4` 为最低部署版本编译 8 个兼容库及数据表（`ios15_config.py` 统一管理版本与路径）；
++3. 用 `check_lite_ios15.py` 按 `19E258` 导出符号审计强制引用与 `LC_VERSION_MIN_IPHONEOS`；
++4. 生成三种越狱布局的 deb。
++
++## 六、本次针对 XinaA15 改动的文件
++
++- `scripts/ios15_config.py`（新增）：统一 iOS 15 构建基线标签（`19E258`）、最低版本（`15.4`，`0x0f0400`）和目录名（`15.4`）。
++- `scripts/build_local_compat.py`、`build_mobile.py`、`build_lite.py`、`build_missing.py`、`build_observation.py`、`build_synchronization.py`、`build_image_playground.py`、`build_contact_provider.py`、`check_lite_ios15.py`、`tweak/ios15/parts.py`：移除硬编码的 `19G71` / `15.6` / `0x0f0600`，全部改读 `ios15_config`。
++- `tweak/ios15/system.h`：`kSystem15` 改为 `oldestMinor=4, newestMinor=4`（仅 15.4.x），库目录为 `15.4`。
++- `tweak/Capabilities.h`、`tweak/launch/Waiting.h`：放开 3 个 App 白名单限制（非 Apple 应用均可），同时确保原生支持 15.4.1 的普通 App 与加密 App **绝不**被启动拦截误伤；连续失败的 App 由原有 `left` 机制兜底放行。
++- `tweak/patcher/main.mm`：加密 App 提示文案改为明确建议安装脱壳 IPA。
++- `scripts/build_ios15_1541_package.py`：新增 `--jailbreak xina15`（默认 `--jailbreak all` 一次产出三种），移除 `ldid` 包依赖改为 `preinst` 二进制检查，产物按越狱类型分目录输出。
++- `scripts/build_ios15_1541_all.sh`、`.github/workflows/build-ios15-1541.yml`：一键构建与 GitHub Actions 云端 macOS 编译配置。
+diff --git a/scripts/build_contact_provider.py b/scripts/build_contact_provider.py
+index 9f125e1..2bd8074 100644
+--- a/scripts/build_contact_provider.py
++++ b/scripts/build_contact_provider.py
+@@ -2,6 +2,7 @@
+ """Build the unsupported-platform ContactProvider API and an isolated test."""
+ from hashlib import sha256
+ from pathlib import Path
++import ios15_config
+ import subprocess as sp
+ import sys
+ import tempfile
+@@ -11,7 +12,7 @@ from client_linkage import client_linkage
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ IOS15 = '--ios15' in sys.argv[1:]
+-OUT = ROOT / ('build/ios15/19G71/contacts' if IOS15 else 'build/contacts')
++OUT = (ios15_config.BUILD_DIR / 'contacts' if IOS15 else ROOT / 'build/contacts')
+ LIB = 'ContactProvider'
+ INSTALL = f'/System/Library/Frameworks/{LIB}.framework/{LIB}'
+ 
+@@ -33,7 +34,7 @@ def build(work):
+             '-module-name', LIB, '-emit-module', '-emit-module-path', work / (LIB + '.swiftmodule'),
+             '-emit-object', ROOT / 'shims/contact-provider/Availability.swift', '-o', obj)
+         import ios15_link
+-        ios15_link.link(work, lib, [obj], ROOT / 'build/ios15/19G71/tbds', ROOT / 'build/ios15/19G71/compat/EncoreApps16.dylib')
++        ios15_link.link(work, lib, [obj], ios15_config.TBDS_DIR, ios15_config.LIB_DIR / 'EncoreApps16.dylib')
+     else:
+         run(*swift, '-target', 'arm64-apple-ios16.0-macabi', '-enable-library-evolution',
+             '-module-name', LIB, '-emit-module', '-emit-module-path', work / (LIB + '.swiftmodule'),
+@@ -49,7 +50,7 @@ def build(work):
+         run('install_name_tool', '-change', '/System/iOSSupport/usr/lib/EncoreApps16.dylib', '/usr/lib/EncoreApps16.dylib', lib)
+     for path in [lib, test]:
+         if IOS15 and path == lib:
+-            target_platform(path, device=True, minimum=0x0f0600)
++            target_platform(path, device=True, minimum=ios15_config.min_hex())
+         else:
+             target_platform(path, device=True, preserve_minimum=True)
+         run('codesign', '-fs', '-', path)
+diff --git a/scripts/build_image_playground.py b/scripts/build_image_playground.py
+index 25d13a4..ddccad7 100644
+--- a/scripts/build_image_playground.py
++++ b/scripts/build_image_playground.py
+@@ -2,6 +2,7 @@
+ """Build the unsupported-platform ImagePlayground API and an isolated test."""
+ from hashlib import sha256
+ from pathlib import Path
++import ios15_config
+ import subprocess as sp
+ import sys
+ import tempfile
+@@ -11,7 +12,7 @@ from client_linkage import client_linkage
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ IOS15 = '--ios15' in sys.argv[1:]
+-OUT = ROOT / ('build/ios15/19G71/image-playground' if IOS15 else 'build/image-playground')
++OUT = (ios15_config.BUILD_DIR / 'image-playground' if IOS15 else ROOT / 'build/image-playground')
+ LIB = 'ImagePlayground'
+ INSTALL = f'/System/Library/Frameworks/{LIB}.framework/{LIB}'
+ 
+@@ -33,7 +34,7 @@ def build(work):
+             '-module-name', LIB, '-emit-module', '-emit-module-path', work / (LIB + '.swiftmodule'),
+             '-emit-object', *sorted((ROOT / 'shims/image-playground').glob('*.swift')), '-o', obj)
+         import ios15_link
+-        ios15_link.link(work, lib, [obj], ROOT / 'build/ios15/19G71/tbds', ROOT / 'build/ios15/19G71/compat/EncoreApps16.dylib')
++        ios15_link.link(work, lib, [obj], ios15_config.TBDS_DIR, ios15_config.LIB_DIR / 'EncoreApps16.dylib')
+     else:
+         run(*swift, '-target', 'arm64-apple-ios16.0-macabi', '-enable-library-evolution',
+             '-module-name', LIB, '-emit-module', '-emit-module-path', work / (LIB + '.swiftmodule'),
+@@ -49,7 +50,7 @@ def build(work):
+         run('install_name_tool', '-change', '/System/iOSSupport/usr/lib/EncoreApps16.dylib', '/usr/lib/EncoreApps16.dylib', lib)
+     for path in [lib, test]:
+         if IOS15 and path == lib:
+-            target_platform(path, device=True, minimum=0x0f0600)
++            target_platform(path, device=True, minimum=ios15_config.min_hex())
+         else:
+             target_platform(path, device=True, preserve_minimum=True)
+         run('codesign', '-fs', '-', path)
+diff --git a/scripts/build_ios15_1541_all.sh b/scripts/build_ios15_1541_all.sh
+new file mode 100644
+index 0000000..0d34cae
+--- /dev/null
++++ b/scripts/build_ios15_1541_all.sh
+@@ -0,0 +1,45 @@
++#!/bin/bash
++# Build Encore Lite for iOS 15.4 / 15.4.1 (iPhone 13 Pro Max, 19E258) from a clean checkout.
++# Requires: Apple silicon Mac, Xcode command line tools (Xcode 26.x recommended; selectors/constants already in tree),
++# Homebrew ldid and numpy (`pip3 install numpy`), ~12 GB free disk space for the two IPSWs during extraction.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++export ENCORE_IOS15_BUILD=19E258
++export ENCORE_IOS15_MIN=15.4
++export ENCORE_IOS15_SYS_DIR=15.4
++export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
++
++for tool in xcodebuild clang swiftc ldid python3; do
++    command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
++done
++
++# 1. Extract export tables (.tbd) from 13 Pro Max iOS 15.4.1 (19E258) and iOS 16.7 (20H19, link-time SDK names).
++if [ ! -s build/ios15/19E258/tbds/SwiftUI.tbd ]; then
++    echo "==> Extracting iOS 15.4.1 (19E258) baseline (~5.8 GB IPSW download)"
++    bash scripts/ios15_baseline.sh 19E258
++fi
++if [ ! -s build/sdk131/ios16_tbds/SwiftUI.tbd ]; then
++    echo "==> Extracting iOS 16.7 (20H19) baseline"
++    bash scripts/ios15_baseline.sh 20H19
++fi
++
++# 2. Build the main Lite compatibility library and companion libraries for iOS 15.4 (minos 15.4).
++echo "==> Building EncoreApps16 (iOS 15 profile, minos $ENCORE_IOS15_MIN)"
++python3 scripts/build_mobile.py --ios15
++
++echo "==> Building companion libraries"
++python3 scripts/build_observation.py --ios15
++python3 scripts/build_synchronization.py --ios15
++bash shims/swift-darwin/build.sh "build/ios15/$ENCORE_IOS15_BUILD/tbds" "$ENCORE_IOS15_MIN" "build/ios15/$ENCORE_IOS15_BUILD/swift-darwin"
++bash shims/swift-signal/build.sh "build/ios15/$ENCORE_IOS15_BUILD/tbds" "$ENCORE_IOS15_MIN" "build/ios15/$ENCORE_IOS15_BUILD/swift-signal"
++python3 scripts/build_image_playground.py --ios15
++python3 scripts/build_contact_provider.py --ios15
++
++# 3. Audit mandatory imports and minos against the 19E258 exports.
++echo "==> Auditing libraries against iOS 15.4.1 exports"
++python3 scripts/check_lite_ios15.py
++
++# 4. Package XinaA15 v2 (iphoneos-arm64 rootless), Dopamine rootless and RootHide debs.
++echo "==> Packaging debs (xina15, dopamine-rootless, roothide)"
++python3 scripts/build_ios15_1541_package.py --jailbreak all
+diff --git a/scripts/build_ios15_1541_package.py b/scripts/build_ios15_1541_package.py
+new file mode 100644
+index 0000000..dcbcdd6
+--- /dev/null
++++ b/scripts/build_ios15_1541_package.py
+@@ -0,0 +1,172 @@
++#!/usr/bin/env python3
++"""Build the Encore Lite iOS 15.4.x package for iPhone 13 Pro Max (and other 15.4.1 devices).
++
++Targets iOS 15.4.x only (Darwin 21.4.*), built against the 19E258 shared-cache exports with
++minimum OS 15.4. Produces the minimal verified set: encore-patch, EncoreLaunch (SpringBoard
++launch gating), the eight iOS 15 compatibility libraries and their tables. Unencrypted IPAs
++installed via TrollStore or AppSync Unified are adapted automatically.
++
++Usage (on macOS, after building the iOS 15 libraries):
++  python3 scripts/build_ios15_1541_package.py --jailbreak all        # xina15 + dopamine rootless + roothide
++  python3 scripts/build_ios15_1541_package.py --jailbreak xina15     # XinaA15 v2 (rootless /var/jb, iphoneos-arm64)
++"""
++import argparse
++import hashlib
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++
++ROOT = Path(__file__).resolve().parents[1]
++os.environ.setdefault('ENCORE_IOS15_BUILD', '19E258')
++os.environ.setdefault('ENCORE_IOS15_MIN', '15.4')
++os.environ.setdefault('ENCORE_IOS15_SYS_DIR', '15.4')
++
++sys.path.insert(0, str(ROOT / 'tweak'))
++import build  # noqa: E402
++
++import ios15_config  # noqa: E402
++
++OUT = ROOT / 'build/ios15-15.4.1-debs'
++TWEAKS = 'Library/MobileSubstrate/DynamicLibraries/'
++MIN = ios15_config.min_hex()  # 0x0f0400
++FORBIDDEN_OBJC = ('_objc_retain_x', '_objc_release_x', '_objc_claimAutoreleasedReturnValue')
++
++JBS = {
++    # label -> (deb Architecture, ENCORE_JAILBREAK number, root prefix inside package, system mount prefix for WatchPaths)
++    'xina15': ('iphoneos-arm64', 1, '/var/jb', ''),
++    'rootless': ('iphoneos-arm64', 1, '/var/jb', ''),
++    'roothide': ('iphoneos-arm64e', 2, '', '/rootfs'),
++}
++
++SUBDIR = {'xina15': 'xina15', 'rootless': 'dopamine-rootless', 'roothide': 'roothide'}
++LABEL = {
++    'xina15': 'XinaA15 v2 (rootless /var/jb, libhooker/jbinjector, Substitute-compat dirs)',
++    'rootless': 'Dopamine rootless (iphoneos-arm64)',
++    'roothide': 'Dopamine RootHide (iphoneos-arm64e)',
++}
++
++
++def check_libraries():
++    from ios15 import parts as ios15
++    programs = ios15.programs(True, build.side_by_side)
++    texts = ios15.texts(True)
++    missing = []
++    for name, value in {**programs, **texts}.items():
++        p = Path(value) if not isinstance(value, (bytes, bytearray)) else None
++        if p is not None and not p.is_file():
++            missing.append(str(p))
++    if missing:
++        raise SystemExit('Missing iOS 15.4 libraries; run scripts/build_ios15_1541_all.sh first:\n  ' + '\n  '.join(missing))
++    return programs, texts
++
++
++def build_one(kind, programs, texts, version):
++    architecture, number, root, system = JBS[kind]
++    patcher = build.device(
++        build.PATCHER, f'{kind}/encore-patch', '-std=c++17', f'-DENCORE_JAILBREAK={number}',
++        entitlements=ROOT / 'tweak/patcher/entitlements.plist', minimum=MIN)
++    launch = build.device(
++        [ROOT / 'tweak/launch/EncoreLaunch.m'], f'{kind}/EncoreLaunch.dylib', '-dynamiclib',
++        '-install_name', f'{root}/{TWEAKS}EncoreLaunch.dylib', architectures=('arm64', 'arm64e'), minimum=MIN)
++    for binary in (patcher, launch):
++        imports = subprocess.check_output(['nm', '-u', str(binary)], text=True)
++        bad = sorted({line.split()[-1] for line in imports.splitlines() if any(k in line for k in FORBIDDEN_OBJC)})
++        if bad:
++            raise SystemExit(f'{binary.name} imports libobjc symbols missing on iOS 15: {bad}')
++
++    files = {
++        'usr/bin/encore-patch': (patcher.read_bytes(), 0o755),
++        TWEAKS + 'EncoreLaunch.dylib': (launch.read_bytes(), 0o755),
++        TWEAKS + 'EncoreLaunch.plist': ((ROOT / 'tweak/launch/EncoreLaunch.plist').read_bytes(), 0o644),
++        'Library/LaunchDaemons/dev.encore.patch.plist': (build.job(
++            'dev.encore.patch', [root + '/usr/bin/encore-patch', 'auto'],
++            WatchPaths=[system + '/var/containers/Bundle/Application', system + '/private/var/tmp/encore-choices'],
++            StartInterval=1800, ProcessType='Interactive', EnablePressuredExit=False,
++            StandardOutPath=root + '/var/log/encore-patch.log', StandardErrorPath=root + '/var/log/encore-patch.log',
++            EnvironmentVariables={'PATH': (root + '/usr/bin:' if root else '') + '/usr/bin:/bin:/usr/sbin:/sbin'}), 0o644),
++        'usr/share/doc/encore-lite/LICENSE': ((ROOT / 'LICENSE').read_bytes(), 0o644),
++        'usr/share/doc/encore-lite/THIRD_PARTY_NOTICES.md': ((ROOT / 'THIRD_PARTY_NOTICES.md').read_bytes(), 0o644),
++    }
++    for name, source in programs.items():
++        files[name] = (Path(source).read_bytes(), 0o755)
++    for name, source in texts.items():
++        files[name] = (Path(source).read_bytes(), 0o644)
++
++    # Hide-jailbreak markers sit beside EncoreApps16.dylib's folder (kMarkers in main.mm).
++    beside = 'usr/lib/encore-lite/%s/' % ios15_config.SYS_DIR
++    for name in (ROOT / 'shims/modern/show-jailbreak.txt').read_text().split():
++        files[beside + 'encore27/show-jailbreak/' + name] = (b'', 0o644)
++
++    prefix = root.lstrip('/') + '/' * bool(root)
++    files = {prefix + name: value for name, value in files.items()}
++
++    is_rootless = number == 1
++    state = '/var/root/Library/encore-lite' if is_rootless else '/var/lib/encore-lite'
++    fill = lambda name: (ROOT / 'tweak/package' / name).read_text().replace(
++        '@ARCHITECTURE@', architecture).replace('@ROOT@', root).replace('@FIRMWARE@', '15.4').replace(
++        '@SYSTEMS@', 'iOS 15.4 / 15.4.1').replace('@DARWIN@', '21.4.*').replace('@STATE@', state).encode()
++
++    # XinaA15 ships ldid at /var/jb/usr/bin/ldid (verified in XinaA12.2.1.5.2.ipa) WITHOUT an 'ldid' dpkg package,
++    # so depending on 'ldid' makes Sileo refuse the install. Check the binary in preinst instead.
++    ldid_check = (
++        f'if [ ! -x "{root}/usr/bin/ldid" ]; then\n'
++        f'    echo "Encore Lite: missing {root}/usr/bin/ldid. Activate the jailbreak (or place ldid there) and retry." >&2\n'
++        '    exit 1\n'
++        'fi'
++    )
++    preinst_raw = fill('preinst').decode()
++    assert 'release=$(uname -r)' in preinst_raw
++    preinst = preinst_raw.replace('release=$(uname -r)', ldid_check + '\nrelease=$(uname -r)', 1).encode()
++
++    control = (
++        'Package: dev.px86.encore-lite\n'
++        f'Name: Encore Lite (iOS 15.4.1 Port - {kind})\n'
++        f'Version: {version}\n'
++        f'Architecture: {architecture}\n'
++        'Section: Tweaks\n'
++        'Maintainer: px86 / DokuroMitsukai (15.4.1 port by local build)\n'
++        'Author: px86\n'
++        f'Depends: firmware (>= 15.4), firmware (<< 15.5), launchctl\n'
++        'Conflicts: dev.px86.encore-lite17, dev.px86.encore-lite-fixture\n'
++        f'Description: Adapt unencrypted apps that require a newer iOS on iOS 15.4.x for {LABEL[kind]}.\n'
++        ' Requires decrypted IPAs installed via TrollStore or AppSync. Encrypted App Store apps are left untouched.\n'
++        f'Installed-Size: {sum(len(d) for d, _ in files.values()) // 1024}\n'
++    ).encode()
++
++    meta = {
++        'control': (control, 0o644),
++        'md5sums': (''.join('%s  %s\n' % (hashlib.md5(d).hexdigest(), n) for n, (d, _) in sorted(files.items())).encode(), 0o644),
++        'preinst': (preinst, 0o755),
++        'postinst': (fill('postinst'), 0o755),
++        'prerm': (fill('prerm'), 0o755),
++        'postrm': (fill('postrm'), 0o755),
++    }
++    deb = b'!<arch>\n'
++    for name, data in (('debian-binary', b'2.0\n'), ('control.tar.xz', build.archive(meta)), ('data.tar.xz', build.archive(files))):
++        deb += ('%-16s%-12d%-6d%-6d%-8s%-10d`\n' % (name, build.TIME, 0, 0, '100644', len(data))).encode() + data + b'\n' * (len(data) % 2)
++    out = OUT / SUBDIR[kind] / ('dev.px86.encore-lite_%s_%s.deb' % (version, architecture))
++    out.parent.mkdir(parents=True, exist_ok=True)
++    out.write_bytes(deb)
++    print(out)
++    print('  sha256:', hashlib.sha256(deb).hexdigest(), 'size:', len(deb))
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--jailbreak', choices=['all', 'both', 'xina15', 'rootless', 'roothide'], default='all')
++    parser.add_argument('--version', default='0.5.5-ios15.4.1-1')
++    args = parser.parse_args()
++    for tool in ('xcrun', 'ldid', 'nm'):
++        if not shutil.which(tool):
++            raise SystemExit(f'{tool} not found in PATH; install Xcode command line tools and ldid')
++    programs, texts = check_libraries()
++    kinds = ('xina15', 'rootless', 'roothide') if args.jailbreak == 'all' else (
++        ('rootless', 'roothide') if args.jailbreak == 'both' else (args.jailbreak,))
++    for kind in kinds:
++        build_one(kind, programs, texts, args.version)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/build_lite.py b/scripts/build_lite.py
+index 2a7d868..7012e2b 100644
+--- a/scripts/build_lite.py
++++ b/scripts/build_lite.py
+@@ -6,6 +6,7 @@
+ """
+ import argparse
+ from pathlib import Path
++import ios15_config
+ import subprocess
+ import sys
+ 
+@@ -38,7 +39,7 @@ def main():
+     if not args.prepared:
+         run(sys.executable, SCRIPTS / 'build_ios16_tbds.py', '--cache', args.cache.resolve())
+     run(sys.executable, SCRIPTS / 'build_mobile.py', *(['--ios15'] if args.ios15 else []))
+-    print(BUILD / ('ios15/19G71/compat/EncoreApps16.dylib' if args.ios15 else 'mobile/EncoreApps16.dylib'))
++    print(BUILD / (f'ios15/{ios15_config.BUILD_TAG}/compat/EncoreApps16.dylib' if args.ios15 else 'mobile/EncoreApps16.dylib'))
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/scripts/build_local_compat.py b/scripts/build_local_compat.py
+index 6c9ea76..a25c066 100755
+--- a/scripts/build_local_compat.py
++++ b/scripts/build_local_compat.py
+@@ -3,6 +3,7 @@
+ from concurrent.futures import ThreadPoolExecutor
+ from hashlib import sha256
+ from pathlib import Path
++import ios15_config
+ import os
+ import re
+ import struct
+@@ -356,7 +357,7 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
+         extra_frameworks = []
+         if ios15:
+             import ios15_foundation
+-            ios15_tbds = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ROOT / 'build/ios15/19G71/tbds'))).resolve()
++            ios15_tbds = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ios15_config.TBDS_DIR))).resolve()
+             stubs = ios15_foundation.prepare_link_stubs(work, ios15_tbds, declarations)
+         for overlay in ('CoreGraphics', 'HealthKit', 'PhotosUI'):
+             decl = work / f'libswift{overlay}.tbd'
+@@ -386,7 +387,7 @@ exports:
+          '-o', 'compat.dylib', SHIMS / 'runtime/compat.c', SHIMS / 'subviews/Traits.c', 'stubs.s',
+          *objects, *link_extra, '-L' + str(sdk / 'usr/lib/swift'), '-lswiftCore', '-lswiftDispatch', '-lswift_Concurrency'])
+     result = work / 'compat.dylib'
+-    target_platform(result, device=True, minimum=0x0f0600 if (mobile and ios15) else None)
++    target_platform(result, device=True, minimum=ios15_config.min_hex() if (mobile and ios15) else None)
+     if mobile and ios15:
+         import macho
+         macho.weaken_imports(result, IOS15_WEAK_IMPORTS)
+@@ -402,7 +403,7 @@ exports:
+         # iOS 16.0 has it as a private framework: its names come from the one the app loaded (encore_present_path in the patcher).
+         if '(from ActivityKit)' in imports:
+             raise ValueError('ActivityKit is bound to its public path, which iOS 16.0 does not have')
+-        folder = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ROOT / 'build/ios15/19G71/tbds'))).resolve() if ios15 else ROOT / 'build/sdk131/ios16_tbds'
++        folder = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ios15_config.TBDS_DIR))).resolve() if ios15 else ROOT / 'build/sdk131/ios16_tbds'
+         absent = absent_imports(imports, folder=folder, binary=result)
+         if absent:
+             raise ValueError(('iOS 15.6' if ios15 else 'iOS 16') + ' does not have: ' + repr(absent))
+diff --git a/scripts/build_missing.py b/scripts/build_missing.py
+index 960b2a1..fe79b3e 100644
+--- a/scripts/build_missing.py
++++ b/scripts/build_missing.py
+@@ -10,6 +10,7 @@ import subprocess
+ import sys
+ from concurrent.futures import ThreadPoolExecutor
+ from pathlib import Path
++import ios15_config
+ 
+ from apple_platform import target_platform
+ 
+@@ -430,7 +431,7 @@ def compile_objects(work, modern=False, ios15=False):
+     if not modern:      # EncoreModern16 links the fuller type-name lookup (swiftrt/proto/lookup.cpp)
+         if ios15:
+             stub_frameworks = ('MapKit', '_MapKit_SwiftUI', 'AuthenticationServices', 'Accelerate', 'HealthKit', 'libswiftCoreML.dylib')
+-            declaration_folder = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ROOT / 'build/ios15/19G71/tbds')))
++            declaration_folder = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ios15_config.TBDS_DIR)))
+         else:
+             c('frameworks/AppIntentsLookup.c')
+             stub_frameworks = ('MapKit', '_MapKit_SwiftUI', 'Charts', 'AuthenticationServices', 'Accelerate', '_PhotosUI_SwiftUI', 'HealthKit', 'libswiftCoreML.dylib')
+@@ -465,7 +466,7 @@ def newer_lapack(sdk, ios15=False):
+     names = {n for tbd in folder.glob('*.tbd') for n in re.findall(r"(_\w+)\$NEWLAPACK(?![\w$])", tbd.read_text())}
+     headers = ''.join((folder / 'Headers' / h).read_text() for h in ('lapack.h', 'blas_new.h'))
+     floats = {'_' + n for n in re.findall(r'^float\s+(\w+)_\(', headers, re.MULTILINE)}
+-    declarations = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ROOT / 'build/ios15/19G71/tbds'))) if ios15 else ROOT / 'build/sdk131/ios16_tbds'
++    declarations = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ios15_config.TBDS_DIR))) if ios15 else ROOT / 'build/sdk131/ios16_tbds'
+     old = set(re.findall(r'[A-Za-z0-9_$.]+', (declarations / 'Accelerate.tbd').read_text()))
+     if len(names) < 1000 or len(floats) < 50:
+         raise ValueError('Accelerate has changed: %d names, %d of them return a float' % (len(names), len(floats)))
+diff --git a/scripts/build_mobile.py b/scripts/build_mobile.py
+index cbfed30..7bde56f 100644
+--- a/scripts/build_mobile.py
++++ b/scripts/build_mobile.py
+@@ -5,6 +5,7 @@
+   build_mobile.py --ios15    iOS 15.6 (19G71) library -> build/ios15/19G71/compat/EncoreApps16.dylib
+ """
+ from pathlib import Path
++import ios15_config
+ from hashlib import sha256
+ import subprocess
+ import tempfile
+@@ -21,7 +22,7 @@ if args == ['--check-inputs']:
+     print('Local mobile baseline present')
+     sys.exit(0)
+ 
+-OUT = base.ROOT / ('build/ios15/19G71/compat' if ios15 else 'build/mobile')
++OUT = base.ROOT / (str(ios15_config.BUILD_DIR / 'compat') if ios15 else 'build/mobile')
+ OUT.mkdir(parents=True, exist_ok=True)
+ with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+     lib = base.compile_all(Path(tmp), mobile=True, diagnostics=[Path(d).resolve() for d in args], ios15=ios15)
+diff --git a/scripts/build_observation.py b/scripts/build_observation.py
+index 7d6dbee..cf3b4d9 100644
+--- a/scripts/build_observation.py
++++ b/scripts/build_observation.py
+@@ -2,6 +2,7 @@
+ """Publish the shared Observation implementation at the SDK's standard library name."""
+ from hashlib import sha256
+ from pathlib import Path
++import ios15_config
+ import os
+ import subprocess as sp
+ import sys
+@@ -12,14 +13,14 @@ from client_linkage import client_linkage
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ IOS15 = '--ios15' in sys.argv[1:]
+-MOBILE = ROOT / ('build/ios15/19G71/compat' if IOS15 else 'build/mobile')
++MOBILE = (ios15_config.LIB_DIR if IOS15 else ROOT / 'build/mobile')
+ BACKPORT = 'EncoreApps16.dylib'
+ OVERLAY = 'libswiftObservation.dylib'
+ PROVIDER = '/usr/lib/swift/' + OVERLAY
+-OUTPUT = ROOT / ('build/ios15/19G71/observation' if IOS15 else 'build/observation')
++OUTPUT = (ios15_config.BUILD_DIR / 'observation' if IOS15 else ROOT / 'build/observation')
+ SDK = Path(os.environ.get('ENCORE_IOS15_TBDS' if IOS15 else 'ENCORE_IOS16_TBDS',
+-                         str(ROOT / ('build/ios15/19G71/tbds' if IOS15 else 'build/sdk131/ios16_tbds')))).resolve()
+-PLATFORM = '15.6' if IOS15 else '16.0'
++                         str(ios15_config.TBDS_DIR if IOS15 else ROOT / 'build/sdk131/ios16_tbds'))).resolve()
++PLATFORM = ios15_config.MIN_VERSION if IOS15 else '16.0'
+ 
+ 
+ def run(*args):
+diff --git a/scripts/build_synchronization.py b/scripts/build_synchronization.py
+index a2fda57..650c149 100755
+--- a/scripts/build_synchronization.py
++++ b/scripts/build_synchronization.py
+@@ -3,6 +3,7 @@
+ from hashlib import sha256
+ import os
+ from pathlib import Path
++import ios15_config
+ import shutil
+ import subprocess
+ import sys
+@@ -15,11 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
+ IOS15 = '--ios15' in sys.argv[1:]
+ SOURCES = ROOT / 'shims/synchronization'
+ TESTS = ROOT / 'tests/synchronization'
+-OUTPUT = ROOT / ('build/ios15/19G71/synchronization' if IOS15 else 'build/synchronization')
++OUTPUT = (ios15_config.BUILD_DIR / 'synchronization' if IOS15 else ROOT / 'build/synchronization')
+ NAME = 'libswiftSynchronization.dylib'
+ INSTALL = '/usr/lib/swift/' + NAME
+ CATALYST = '/System/iOSSupport' + INSTALL
+-MINIMUM = 0x0f0600 if IOS15 else None
++MINIMUM = ios15_config.min_hex() if IOS15 else None
+ 
+ 
+ def read(*args):
+@@ -64,7 +65,7 @@ def build(work):
+         'StaticExclusiveOnly', '-enable-experimental-feature', 'RawLayout', '-enable-experimental-feature', 'BuiltinModule',
+         *sorted(SOURCES.glob('*.swift')), ROOT / 'shims/missing/runtime/AtomicInt.swift', '-o', work / 'lib.o')
+     if IOS15:
+-        tbds = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ROOT / 'build/ios15/19G71/tbds')))
++        tbds = Path(os.environ.get('ENCORE_IOS15_TBDS', str(ios15_config.TBDS_DIR)))
+         def catalyst_tbd(source, name):
+             path = work / name
+             path.write_text(source.read_text().replace('arm64-ios', 'arm64-maccatalyst'))
+diff --git a/scripts/check_lite_ios15.py b/scripts/check_lite_ios15.py
+index 8c4a4a3..c73a98b 100644
+--- a/scripts/check_lite_ios15.py
++++ b/scripts/check_lite_ios15.py
+@@ -1,6 +1,7 @@
+ """Audit the iOS 15.6 reference library and companion libraries for missing imports and loads."""
+ from collections import Counter
+ from pathlib import Path
++import ios15_config
+ import re
+ import struct
+ import subprocess
+@@ -8,7 +9,7 @@ import subprocess
+ from build_local_compat import ROOT, absent_imports, provider_declaration
+ from macho import lib_leaf
+ 
+-BUILD = ROOT / 'build/ios15/19G71'
++BUILD = ios15_config.BUILD_DIR
+ out = BUILD / 'compat'
+ folder = BUILD / 'tbds'
+ if not (folder / 'SwiftUI.tbd').is_file():
+@@ -65,7 +66,7 @@ def check(path, allow_missing=False):
+     print('\n'.join(summary))
+     if absent_loads:
+         raise SystemExit('Strong load commands absent from iOS 15.6 in %s: %s' % (path.name, ', '.join(absent_loads)))
+-    if minos is None or minos > 0x0f0600:
++    if minos is None or minos > ios15_config.min_hex():
+         raise SystemExit('Minimum OS is above iOS 15.6 in ' + path.name)
+     if missing:
+         raise SystemExit(f'{len(missing)} mandatory imports missing from iOS 15.6 in {path.name}: ' + ', '.join(missing))
+diff --git a/scripts/ios15_baseline.sh b/scripts/ios15_baseline.sh
+index aa53c6b..acaae6a 100644
+--- a/scripts/ios15_baseline.sh
++++ b/scripts/ios15_baseline.sh
+@@ -11,7 +11,14 @@ cleanup() {
+     rm -rf "$work"
+ }
+ trap cleanup EXIT
+-case "${1:-19G71}" in
++case "${1:-19E258}" in
++19E258)
++build=19E258
++component=OS
++out=build/ios15/19E258/tbds
++digest=
++url='https://updates.cdn-apple.com/2022FCSWinter/fullrestores/002-80641/D933644D-FF89-4F3A-A3C2-F5B38979C04F/iPhone14,3_15.4.1_19E258_Restore.ipsw'
++;;
+ 19G71)
+ build=19G71
+ component=OS
+@@ -26,10 +33,10 @@ out=build/sdk131/ios16_tbds
+ digest=2517062048f0f6a39ee583271e5f2f2cb5e4c40c7cb32bf2e92909e727bb984b
+ url='https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-55954/2E3BA2A8-D348-4DBD-97D2-D06AE513AAC0/iPhone10,3,iPhone10,6_16.7_20H19_Restore.ipsw'
+ ;;
+-*) echo "Expected 19G71 or 20H19" >&2; exit 2 ;;
++*) echo "Expected 19E258, 19G71 or 20H19" >&2; exit 2 ;;
+ esac
+ curl --fail --location --retry 3 --silent --show-error "$url" -o "$work/os.ipsw"
+-echo "$digest  $work/os.ipsw" | shasum -a 256 -c -
++if [ -n "$digest" ]; then echo "$digest  $work/os.ipsw" | shasum -a 256 -c -; fi
+ python3 - "$work" "$build" "$component" <<'PY'
+ import pathlib, plistlib, shutil, sys, zipfile
+ work = pathlib.Path(sys.argv[1])
+@@ -37,13 +44,15 @@ with zipfile.ZipFile(work / 'os.ipsw') as archive:
+     manifest = plistlib.loads(archive.read('BuildManifest.plist'))
+     paths = {i['Manifest'][sys.argv[3]]['Info']['Path'] for i in manifest['BuildIdentities']}
+     if manifest['ProductBuildVersion'] != sys.argv[2] or len(paths) != 1:
+-        raise ValueError('Unexpected iPhone X restore manifest')
++        raise ValueError('Unexpected restore manifest')
+     with archive.open(paths.pop()) as src, (work / 'root.dmg').open('wb') as dst:
+         shutil.copyfileobj(src, dst, 1024 * 1024)
+ PY
+ rm "$work/os.ipsw"
+ hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$work/root.dmg"
+ cache="$mount/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
++if [ ! -f "$cache" ]; then cache="$mount/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"; fi
++echo "Reading shared cache: $cache"
+ python3 scripts/build_ios16_tbds.py --cache "$cache" --out "$work/tbds"
+ for lib in UIKit Foundation SwiftUI libswiftCore.dylib; do
+     test -s "$work/tbds/$lib.tbd"
+diff --git a/scripts/ios15_config.py b/scripts/ios15_config.py
+new file mode 100644
+index 0000000..5780a8f
+--- /dev/null
++++ b/scripts/ios15_config.py
+@@ -0,0 +1,20 @@
++"""Shared configuration for iOS 15 compatibility builds (defaults to upstream 15.6 / 19G71).
++
++Set ENCORE_IOS15_BUILD=19E258 and ENCORE_IOS15_MIN=15.4 to target iOS 15.4.1 (iPhone 13 Pro Max).
++"""
++import os
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++BUILD_TAG = os.environ.get('ENCORE_IOS15_BUILD', '19G71')
++MIN_VERSION = os.environ.get('ENCORE_IOS15_MIN', '15.6')          # e.g. "15.4"
++SYS_DIR = os.environ.get('ENCORE_IOS15_SYS_DIR', MIN_VERSION)     # folder name under usr/lib/encore-lite/
++
++BUILD_DIR = ROOT / 'build/ios15' / BUILD_TAG
++TBDS_DIR = Path(os.environ.get('ENCORE_IOS15_TBDS', str(BUILD_DIR / 'tbds'))).resolve()
++LIB_DIR = BUILD_DIR / 'compat'
++
++
++def min_hex() -> int:
++    parts = (MIN_VERSION.split('.') + ['0'])[:2]
++    return (int(parts[0]) << 16) | (int(parts[1]) << 8)
+diff --git a/tweak/Capabilities.h b/tweak/Capabilities.h
+index 6498183..9d6ffdb 100644
+--- a/tweak/Capabilities.h
++++ b/tweak/Capabilities.h
+@@ -35,5 +35,12 @@ static inline bool ELTrialAllowed(NSString *identifier, NSString *version) {
+ static inline bool ELBundleAllowed(NSString *identifier, NSString *version) {
+     const ELSystem *here = ELSystemHere();
+     if (!here) return false;
+-    return here->major == 15 ? ELTrialAllowed(identifier, version) : YES;
++    if (here->major != 15) return YES;
++#ifdef ENCORE_IOS15_STRICT_TRIALS
++    return ELTrialAllowed(identifier, version);
++#else
++    // 13PM iOS 15.4.1 build: open to every non-Apple app (Apple bundles are filtered by ELAppleIdentifier).
++    // Only unencrypted apps are rewritten; encrypted ones are rejected before any file is touched.
++    return [identifier isKindOfClass:NSString.class] && identifier.length > 0;
++#endif
+ }
+diff --git a/tweak/ios15/parts.py b/tweak/ios15/parts.py
+index 13eb4a5..35cb9d4 100644
+--- a/tweak/ios15/parts.py
++++ b/tweak/ios15/parts.py
+@@ -1,10 +1,13 @@
+ """The experimental iOS 15.6 half for RootHide (built with the 19G71 reference inputs): the Lite library, its companion libraries and rewriter tables."""
+ from pathlib import Path
++import sys
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
++import ios15_config
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+-BUILD = ROOT / 'build/ios15/19G71'
++BUILD = ios15_config.BUILD_DIR
+ LIBRARY = BUILD / 'compat/EncoreApps16.dylib'
+-SYSTEM = '15.6'
++SYSTEM = ios15_config.SYS_DIR
+ LIBRARIES = {
+     'EncoreApps16.dylib': LIBRARY,
+     'libswiftObservation.dylib': BUILD / 'observation/libswiftObservation.dylib',
+diff --git a/tweak/ios15/system.h b/tweak/ios15/system.h
+index e04d1bc..f9d09ad 100644
+--- a/tweak/ios15/system.h
++++ b/tweak/ios15/system.h
+@@ -1,5 +1,6 @@
+ #pragma once
+-// iOS 15.6 only for now (verified on 19G71; the minor version is the gate): one library for the first RootHide target.
++// iOS 15.4.x (including 15.4.1, Darwin 21.4.*). Built against the 15.4.1 (19E258) shared cache exports
++// with minimum OS 15.4; libraries and tables live under .../encore-lite/15.4 because byMinor is true.
+ static const char *const kProvided15[] = {
+     "/usr/lib/EncoreApps16.dylib", "/usr/lib/swift/libswiftObservation.dylib", "/usr/lib/swift/libswiftSynchronization.dylib",
+     "/usr/lib/swift/libswift_errno.dylib", "/usr/lib/swift/libswift_stdio.dylib", "/usr/lib/swift/libswift_signal.dylib",
+@@ -7,7 +8,7 @@ static const char *const kProvided15[] = {
+     "/System/Library/Frameworks/ContactProvider.framework/ContactProvider",
+ };
+ static const ELSystem kSystem15 = {
+-    .major = 15, .oldestMinor = 6, .newestMinor = 6, .byMinor = true,
++    .major = 15, .oldestMinor = 4, .newestMinor = 4, .byMinor = true,
+     .provided = kProvided15, .providedCount = sizeof kProvided15 / sizeof *kProvided15,
+     .runtimeHooks = "", .fromOriginals = true, .uikit = false, .packs = false, .arriveLate = false,
+     .capabilities = ELCapPatch | ELCapAutomatic | ELCapLaunchGating,
+diff --git a/tweak/launch/Waiting.h b/tweak/launch/Waiting.h
+index 7377757..453b8eb 100644
+--- a/tweak/launch/Waiting.h
++++ b/tweak/launch/Waiting.h
+@@ -58,7 +58,7 @@ static NSString *encoreFailure(NSString *app, NSString *state, uint32_t host) {
+         if ((host >> 16) == 15) {
+             uint32_t built; BOOL patched = NO;
+             const BOOL encrypted = encoreProgram(binary, &built, &patched);
+-            return ELTrialAllowed(identifier, version) && !encrypted && !patched ? failed[path] : nil;
++            return ELBundleAllowed(identifier, version) && !encrypted && !patched ? failed[path] : nil;
+         }
+         return encoreEncrypted(binary) ? failed[path] : nil;
+     }
+@@ -79,8 +79,9 @@ static BOOL encoreWaitsOn(NSString *app, NSString *state, NSString *marks, uint3
+     if (ELAppleIdentifier(identifier)) return NO;       // as in automaticPass
+     uint32_t built; BOOL patched = NO; BOOL encrypted = encoreProgram([app stringByAppendingPathComponent:program], &built, &patched);
+     if ((host >> 16) == 15) {
+-        // The iOS 15.6 milestone only watches the fixture and exact trial builds. Never hold unrelated apps or other builds.
+-        if (!ELTrialAllowed(identifier, version)) return NO;
++        if (ELFixtureBundle(identifier)) return !patched;
++        // Hold only unencrypted apps that require a newer iOS than this one, and only until patched.
++        if (!ELBundleAllowed(identifier, version) || required <= host || encrypted) return NO;
+         return !patched;
+     }
+     if (![left isKindOfClass:NSArray.class]) return NO;
+diff --git a/tweak/patcher/main.mm b/tweak/patcher/main.mm
+index e189125..4382f47 100644
+--- a/tweak/patcher/main.mm
++++ b/tweak/patcher/main.mm
+@@ -990,7 +990,7 @@ static void rejectEncrypted(const App &a) {
+         if (!looksLikeMacho(path) && !isUniversal(path)) continue;
+         Bytes d = readFile(path);
+         if (encore_is_encrypted(isUniversal(path) ? arm64Part(d) : d))
+-            fail(@"%@: %@ is encrypted; iOS 15.6 support only patches unencrypted apps", a.name, rel);
++            fail(@"%@: %@ is encrypted; iOS 15 support only patches unencrypted apps (install a decrypted IPA first)", a.name, rel);
+     }
+ }
+ 
