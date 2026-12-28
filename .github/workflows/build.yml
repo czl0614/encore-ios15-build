@@ -9,20 +9,35 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-27
-    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            xcode_app: /Applications/Xcode_26.5.app
+            label_tag: macos26
+          - runner: xcode-27
+            xcode_app: /Applications/Xcode.app
+            label_tag: xcode27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show environment and free disk space
+      - name: Show environment and select Xcode
         run: |
           uname -m
           sw_vers
           df -h
           ls -d /Applications/Xcode*.app || true
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          if [ -d "${{ matrix.xcode_app }}" ]; then
+            sudo xcode-select -s "${{ matrix.xcode_app }}/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
           xcodebuild -version
-          sudo rm -rf /opt/homebrew/share/android-sdk /usr/local/share/android-sdk /opt/homebrew/Caskroom/android-sdk /Users/runner/Library/Android 2>/dev/null || true
+          xcrun --show-sdk-path
+          xcrun --show-sdk-version
           df -h
 
       - name: Install dependencies
@@ -31,7 +46,7 @@ jobs:
           brew install ldid opus
           python3 -m pip install --break-system-packages numpy || python3 -m pip install numpy
           python3 -c "import numpy; print('numpy', numpy.__version__)"
-          which ldid && ldid -V || true
+          which ldid && (ldid -V || true)
 
       - name: Fetch upstream iOS 15 branch and apply 15.4.1 patch
         run: |
@@ -47,7 +62,7 @@ jobs:
           export PATH="/opt/homebrew/bin:$PATH"
           cd work
           set -o pipefail
-          bash scripts/build_ios15_1541_all.sh 2>&1 | tee "$GITHUB_WORKSPACE/build-output.log"
+          bash scripts/build_ios15_1541_all.sh 2>&1 | tee "$GITHUB_WORKSPACE/build-output-${{ matrix.label_tag }}.log"
 
       - name: Collect debs and logs
         if: always()
@@ -55,13 +70,14 @@ jobs:
           mkdir -p dist
           cd work
           if [ -d build/ios15-15.4.1-debs ]; then
-            cp -R build/ios15-15.4.1-debs "$GITHUB_WORKSPACE/dist/tree" || true
+            cp -R build/ios15-15.4.1-debs "$GITHUB_WORKSPACE/dist/tree-${{ matrix.label_tag }}" || true
           fi
           cd "$GITHUB_WORKSPACE"
-          if [ -d dist/tree ]; then
-            for f in dist/tree/xina15/*.deb; do [ -f "$f" ] && cp "$f" "dist/xina15-$(basename "$f")"; done
-            for f in dist/tree/dopamine-rootless/*.deb; do [ -f "$f" ] && cp "$f" "dist/dopamine-$(basename "$f")"; done
-            for f in dist/tree/roothide/*.deb; do [ -f "$f" ] && cp "$f" "dist/roothide-$(basename "$f")"; done
+          d="dist/tree-${{ matrix.label_tag }}"
+          if [ -d "$d" ]; then
+            for f in "$d"/xina15/*.deb; do [ -f "$f" ] && cp "$f" "dist/${{ matrix.label_tag }}-xina15-$(basename "$f")"; done
+            for f in "$d"/dopamine-rootless/*.deb; do [ -f "$f" ] && cp "$f" "dist/${{ matrix.label_tag }}-dopamine-$(basename "$f")"; done
+            for f in "$d"/roothide/*.deb; do [ -f "$f" ] && cp "$f" "dist/${{ matrix.label_tag }}-roothide-$(basename "$f")"; done
           fi
           ls -la dist || true
 
@@ -69,10 +85,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: encore-ios15-15.4.1-build-output
+          name: encore-build-${{ matrix.label_tag }}-${{ github.run_id }}
           path: |
             dist/*.deb
-            build-output.log
+            build-output-${{ matrix.label_tag }}.log
           retention-days: 14
 
       - name: Publish debs to prerelease
@@ -80,8 +96,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           prerelease: true
-          tag_name: encore-ios15.4.1-${{ github.run_number }}
-          name: Encore Lite iOS 15.4.1 (${{ github.run_number }})
-          files: dist/*.deb
+          tag_name: encore-ios15.4.1-${{ github.run_number }}-${{ matrix.label_tag }}
+          name: Encore Lite iOS 15.4.1 (${{ github.run_number }} ${{ matrix.label_tag }})
+          files: dist/${{ matrix.label_tag }}-*.deb
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
